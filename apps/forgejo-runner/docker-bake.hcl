@@ -6,7 +6,7 @@ variable "APP" {
 
 variable "VERSION" {
   // renovate: datasource=docker depName=code.forgejo.org/forgejo/runner
-  default = "13.2.2"
+  default = "13.3.0"
 }
 
 variable "SOURCE" {
