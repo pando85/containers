@@ -3,7 +3,7 @@
 ARG VERSION
 FROM code.forgejo.org/forgejo/runner:${VERSION} AS forgejo-runner
 
-FROM ghcr.io/pando85/ci-runner:rolling@sha256:c8b5df48ed1541c2403a80178e34134e2e229698c4f860d7ec0ec7ef8fc77f21
+FROM ghcr.io/pando85/ci-runner:rolling@sha256:2b4aa6fa6c8ecc92df39633aaf711d0f44e5d788b6f452048ea33f0ec6a01ea6
 ARG TARGETARCH
 
 RUN adduser --disabled-password --gecos "" --uid 1001 runner \
