@@ -156,7 +156,7 @@ RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain=stable --p
 
 # sccache (upstream prebuilt binary, enabled explicitly by CI jobs)
 # renovate: datasource=github-releases depName=mozilla/sccache versioning=semver extractVersion=^v(?<version>.*)$
-ARG SCCACHE_VERSION=0.19.0
+ARG SCCACHE_VERSION=0.22.0
 RUN set -eux; \
     case "${TARGETARCH}" in \
         amd64) sccache_arch=x86_64 ;; \
@@ -237,9 +237,7 @@ RUN curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmo
     && rm -rf /var/lib/apt/lists/*
 
 # redis setup
-RUN curl -fsSL https://packages.redis.io/gpg | gpg --dearmor > /usr/share/keyrings/redis-archive-keyring.gpg \
-    && echo "deb [signed-by=/usr/share/keyrings/redis-archive-keyring.gpg] https://packages.redis.io/deb $(lsb_release -cs) main" > /etc/apt/sources.list.d/redis.list \
-    && apt-get update \
+RUN apt-get update \
     && apt-get install -y redis-server \
     && rm -rf /var/lib/apt/lists/*
 
