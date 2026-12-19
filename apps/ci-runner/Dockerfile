@@ -237,9 +237,7 @@ RUN curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmo
     && rm -rf /var/lib/apt/lists/*
 
 # redis setup
-RUN curl -fsSL https://packages.redis.com/gpg | gpg --dearmor > /usr/share/keyrings/redis-archive-keyring.gpg \
-    && echo "deb [signed-by=/usr/share/keyrings/redis-archive-keyring.gpg] https://packages.redis.com/deb $(lsb_release -cs) main" > /etc/apt/sources.list.d/redis.list \
-    && apt-get update \
+RUN apt-get update \
     && apt-get install -y redis-server \
     && rm -rf /var/lib/apt/lists/*
 
