@@ -9,13 +9,16 @@ LABEL org.opencontainers.image.version="${VERSION}"
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-RUN apt-get update \
+# Build-time only: retry transient download failures.
+ARG CURL_RETRY="--retry 5 --retry-delay 2 --retry-all-errors"
+
+RUN apt-get update --error-on=any \
     && apt-get install -y --no-install-recommends \
         lsb-release \
     && rm -rf /var/lib/apt/lists/*
 
 # vital packages
-RUN apt-get update \
+RUN apt-get update --error-on=any \
     && \
     apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -31,7 +34,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # common packages
-RUN apt-get update \
+RUN apt-get update --error-on=any \
     && \
     apt-get install -y --no-install-recommends \
         autoconf \
@@ -67,7 +70,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # cmd packages
-RUN apt-get update \
+RUN apt-get update --error-on=any \
     && \
     apt-get install -y --no-install-recommends \
         acl \
@@ -108,30 +111,50 @@ RUN apt-get update \
         zip \
     && rm -rf /var/lib/apt/lists/*
 
+# Repository signing keys are fetched with ADD, not inside RUN: ADD checks the
+# remote content on every build, so a cached layer cannot keep a replaced key.
+
 # docker
-RUN curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg \
-    && echo \
-        "deb [arch=${TARGETARCH} signed-by=/usr/share/keyrings/docker-archive-keyring.gpg] https://download.docker.com/linux/ubuntu \
-        $(lsb_release -cs) stable" | tee /etc/apt/sources.list.d/docker.list > /dev/null \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends \
+ADD --chmod=644 https://download.docker.com/linux/ubuntu/gpg /etc/apt/keyrings/docker.asc
+
+RUN set -eux; \
+    codename="$(lsb_release -cs)"; \
+    echo "deb [arch=${TARGETARCH} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${codename} stable" > /etc/apt/sources.list.d/docker.list; \
+    apt-get update --error-on=any; \
+    apt-get install -y --no-install-recommends \
         docker-ce \
-        docker-ce-cli \
-    && rm -rf /var/lib/apt/lists/* \
-    && mkdir -pv /usr/libexec/docker/cli-plugins \
-    && buildx_url=$(curl -fsSL https://api.github.com/repos/docker/buildx/releases/latest | grep "browser_download_url.*linux.*.${TARGETARCH}\"" | cut -d : -f 2,3 | tr -d \") \
-    && curl -fsSL ${buildx_url} -o /usr/libexec/docker/cli-plugins/docker-buildx \
-    && chmod +x /usr/libexec/docker/cli-plugins/docker-buildx \
-    && arch=$([ "$TARGETARCH" = "amd64" ] && echo "x86_64" || ([ "$TARGETARCH" = "arm64" ] && echo "aarch64" || echo "$TARGETARCH")) \
-    && curl -fsSL https://github.com/docker/compose/releases/latest/download/docker-compose-linux-${arch} -o /usr/libexec/docker/cli-plugins/docker-compose \
-    && chmod +x /usr/libexec/docker/cli-plugins/docker-compose
+        docker-ce-cli; \
+    rm -rf /var/lib/apt/lists/*; \
+    mkdir -pv /usr/libexec/docker/cli-plugins; \
+    cd /tmp; \
+    buildx_url="$(curl -fsSLI ${CURL_RETRY} -o /dev/null -w '%{url_effective}' https://github.com/docker/buildx/releases/latest)"; \
+    buildx_tag="${buildx_url##*/}"; \
+    buildx="buildx-${buildx_tag}.linux-${TARGETARCH}"; \
+    curl -fsSL ${CURL_RETRY} -O "https://github.com/docker/buildx/releases/download/${buildx_tag}/${buildx}"; \
+    curl -fsSL ${CURL_RETRY} -o buildx-checksums.txt "https://github.com/docker/buildx/releases/download/${buildx_tag}/checksums.txt"; \
+    grep -E " [*]?${buildx}\$" buildx-checksums.txt > buildx.sha256; \
+    sha256sum -c buildx.sha256; \
+    install -m 755 "${buildx}" /usr/libexec/docker/cli-plugins/docker-buildx; \
+    case "${TARGETARCH}" in \
+        amd64) compose_arch=x86_64 ;; \
+        arm64) compose_arch=aarch64 ;; \
+        *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    compose="docker-compose-linux-${compose_arch}"; \
+    compose_url="$(curl -fsSLI ${CURL_RETRY} -o /dev/null -w '%{url_effective}' https://github.com/docker/compose/releases/latest)"; \
+    compose_tag="${compose_url##*/}"; \
+    curl -fsSL ${CURL_RETRY} -O "https://github.com/docker/compose/releases/download/${compose_tag}/${compose}"; \
+    curl -fsSL ${CURL_RETRY} -O "https://github.com/docker/compose/releases/download/${compose_tag}/${compose}.sha256"; \
+    sha256sum -c "${compose}.sha256"; \
+    install -m 755 "${compose}" /usr/libexec/docker/cli-plugins/docker-compose; \
+    rm -f "${buildx}" buildx-checksums.txt buildx.sha256 "${compose}" "${compose}.sha256"
 
 # python and pipx setup
 ENV PIPX_BIN_DIR=/opt/pipx_bin
 ENV PIPX_HOME=/opt/pipx
 ENV PATH="${PIPX_BIN_DIR}:${PATH}"
 
-RUN apt-get update \
+RUN apt-get update --error-on=any \
     && \
     apt-get install -y --no-install-recommends \
         python3-dev \
@@ -148,7 +171,9 @@ ENV RUSTUP_HOME=/usr/share/rust/.rustup
 ENV CARGO_HOME=/usr/share/rust/.cargo
 ENV PATH="$CARGO_HOME/bin:$PATH"
 
-RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain=stable --profile=minimal \
+RUN curl -fsSL ${CURL_RETRY} https://sh.rustup.rs -o /tmp/rustup-init.sh \
+    && sh /tmp/rustup-init.sh -y --default-toolchain=stable --profile=minimal \
+    && rm /tmp/rustup-init.sh \
     && . $CARGO_HOME/env \
     && rustup component add rustfmt clippy \
     && rm -rf ${CARGO_HOME}/registry/* \
@@ -165,8 +190,8 @@ RUN set -eux; \
     esac; \
     archive="sccache-v${SCCACHE_VERSION}-${sccache_arch}-unknown-linux-musl.tar.gz"; \
     url="https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/${archive}"; \
-    curl -fsSL "${url}" -o "/tmp/${archive}"; \
-    checksum="$(curl -fsSL "${url}.sha256")"; \
+    curl -fsSL ${CURL_RETRY} "${url}" -o "/tmp/${archive}"; \
+    checksum="$(curl -fsSL ${CURL_RETRY} "${url}.sha256")"; \
     printf '%s\n' "${checksum}" | grep -Eq '^[0-9a-fA-F]{64}$'; \
     printf '%s  %s\n' "${checksum}" "/tmp/${archive}" | sha256sum -c -; \
     tar -xzf "/tmp/${archive}" -C /usr/local/bin --strip-components=1 --wildcards '*/sccache'; \
@@ -175,7 +200,9 @@ RUN set -eux; \
     rm -f "/tmp/${archive}"
 
 # nodejs setup
-RUN curl -fsSL https://raw.githubusercontent.com/tj/n/master/bin/n -o /tmp/n \
+# renovate: datasource=github-releases depName=tj/n
+ARG N_VERSION=v12.0.0
+RUN curl -fsSL ${CURL_RETRY} "https://raw.githubusercontent.com/tj/n/${N_VERSION}/bin/n" -o /tmp/n \
     && bash /tmp/n lts \
     && npm install -g \
         bun \
@@ -197,12 +224,12 @@ RUN curl -fsSL https://raw.githubusercontent.com/tj/n/master/bin/n -o /tmp/n \
     && rm -rf /tmp/n
 
 # go setup
-RUN apt-get update \
+RUN apt-get update --error-on=any \
     && apt-get install -y --no-install-recommends golang-go \
     && rm -rf /var/lib/apt/lists/*
 
 # clang setup
-RUN apt-get update \
+RUN apt-get update --error-on=any \
     && \
     apt-get install -y --no-install-recommends \
         clang \
@@ -212,53 +239,97 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # k8s tools setup
-RUN \
-    curl -fsSL https://github.com/kubernetes-sigs/kind/releases/latest/download/kind-linux-${TARGETARCH} -o /usr/local/bin/kind \
-    && chmod +x /usr/local/bin/kind \
-    && mkdir -p /etc/apt/keyrings \
-    && kubectl_minor_version=$(curl -fsSL https://dl.k8s.io/release/stable.txt | cut -d'.' -f1,2) \
-    && curl -fsSL https://pkgs.k8s.io/core:/stable:/$kubectl_minor_version/deb/Release.key | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg \
-    && echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg arch=${TARGETARCH}] https://pkgs.k8s.io/core:/stable:/$kubectl_minor_version/deb/ /" | tee /etc/apt/sources.list.d/kubernetes.list \
-    && apt-get update \
-    && apt-get install -y kubectl \
-    && curl -fsSL https://raw.githubusercontent.com/helm/helm/master/scripts/get-helm-3 | bash \
-    && curl -fsSL https://storage.googleapis.com/minikube/releases/latest/minikube-linux-${TARGETARCH} -o /usr/local/bin/minikube \
-    && chmod +x /usr/local/bin/minikube \
-    && curl -fsSL https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/v5.8.2/kustomize_v5.8.2_linux_${TARGETARCH}.tar.gz -o kustomize.tar.gz \
-    && tar xzf kustomize.tar.gz \
-    && mv kustomize /usr/local/bin \
-    && rm kustomize.tar.gz
+# Kubernetes publishes one apt repository (and signing key) per minor version.
+# renovate: datasource=github-releases depName=kubernetes/kubernetes versioning=loose extractVersion=^(?<version>v\d+\.\d+)\.\d+$
+ARG KUBERNETES_VERSION=v1.37
+ADD --chmod=644 https://pkgs.k8s.io/core:/stable:/${KUBERNETES_VERSION}/deb/Release.key /etc/apt/keyrings/kubernetes-apt-keyring.asc
+
+RUN set -eux; \
+    cd /tmp; \
+    echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.asc arch=${TARGETARCH}] https://pkgs.k8s.io/core:/stable:/${KUBERNETES_VERSION}/deb/ /" > /etc/apt/sources.list.d/kubernetes.list; \
+    apt-get update --error-on=any; \
+    apt-get install -y kubectl; \
+    rm -rf /var/lib/apt/lists/*; \
+    kind="kind-linux-${TARGETARCH}"; \
+    kind_url="$(curl -fsSLI ${CURL_RETRY} -o /dev/null -w '%{url_effective}' https://github.com/kubernetes-sigs/kind/releases/latest)"; \
+    kind_tag="${kind_url##*/}"; \
+    curl -fsSL ${CURL_RETRY} -O "https://github.com/kubernetes-sigs/kind/releases/download/${kind_tag}/${kind}"; \
+    curl -fsSL ${CURL_RETRY} -O "https://github.com/kubernetes-sigs/kind/releases/download/${kind_tag}/${kind}.sha256sum"; \
+    sha256sum -c "${kind}.sha256sum"; \
+    install -m 755 "${kind}" /usr/local/bin/kind; \
+    helm_version="$(curl -fsSL ${CURL_RETRY} https://get.helm.sh/helm3-latest-version)"; \
+    helm="helm-${helm_version}-linux-${TARGETARCH}.tar.gz"; \
+    curl -fsSL ${CURL_RETRY} -O "https://get.helm.sh/${helm}"; \
+    curl -fsSL ${CURL_RETRY} -O "https://get.helm.sh/${helm}.sha256sum"; \
+    sha256sum -c "${helm}.sha256sum"; \
+    tar -xzf "${helm}" -C /usr/local/bin --strip-components=1 "linux-${TARGETARCH}/helm"; \
+    minikube="minikube-linux-${TARGETARCH}"; \
+    minikube_url="$(curl -fsSLI ${CURL_RETRY} -o /dev/null -w '%{url_effective}' https://github.com/kubernetes/minikube/releases/latest)"; \
+    minikube_tag="${minikube_url##*/}"; \
+    curl -fsSL ${CURL_RETRY} -O "https://github.com/kubernetes/minikube/releases/download/${minikube_tag}/${minikube}"; \
+    minikube_sha="$(curl -fsSL ${CURL_RETRY} "https://github.com/kubernetes/minikube/releases/download/${minikube_tag}/${minikube}.sha256")"; \
+    echo "${minikube_sha}  ${minikube}" > minikube.sha256; \
+    sha256sum -c minikube.sha256; \
+    install -m 755 "${minikube}" /usr/local/bin/minikube; \
+    kustomize_release=https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/v5.8.2; \
+    kustomize="kustomize_v5.8.2_linux_${TARGETARCH}.tar.gz"; \
+    curl -fsSL ${CURL_RETRY} -O "${kustomize_release}/${kustomize}"; \
+    curl -fsSL ${CURL_RETRY} -o kustomize-checksums.txt "${kustomize_release}/checksums.txt"; \
+    grep -E " [*]?${kustomize}\$" kustomize-checksums.txt > kustomize.sha256; \
+    sha256sum -c kustomize.sha256; \
+    tar -xzf "${kustomize}" -C /usr/local/bin kustomize; \
+    rm -f "${kind}" "${kind}.sha256sum" "${helm}" "${helm}.sha256sum" "${minikube}" minikube.sha256 \
+        "${kustomize}" kustomize-checksums.txt kustomize.sha256
 
 # postgres setup
-RUN curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor > /usr/share/keyrings/postgresql.gpg \
-    && echo "deb [signed-by=/usr/share/keyrings/postgresql.gpg] https://apt.postgresql.org/pub/repos/apt/ $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
-    && apt-get update \
-    && apt-get install -y postgresql-16 libpq-dev \
-    && rm -rf /var/lib/apt/lists/*
+ADD --chmod=644 https://www.postgresql.org/media/keys/ACCC4CF8.asc /etc/apt/keyrings/postgresql.asc
+
+RUN set -eux; \
+    codename="$(lsb_release -cs)"; \
+    echo "deb [signed-by=/etc/apt/keyrings/postgresql.asc] https://apt.postgresql.org/pub/repos/apt/ ${codename}-pgdg main" > /etc/apt/sources.list.d/pgdg.list; \
+    apt-get update --error-on=any; \
+    apt-get install -y postgresql-16 libpq-dev; \
+    rm -rf /var/lib/apt/lists/*
 
 # redis setup
-RUN curl -fsSL https://packages.redis.io/gpg | gpg --dearmor > /usr/share/keyrings/redis-archive-keyring.gpg \
-    && echo "deb [signed-by=/usr/share/keyrings/redis-archive-keyring.gpg] https://packages.redis.io/deb $(lsb_release -cs) main" > /etc/apt/sources.list.d/redis.list \
-    && apt-get update \
-    && apt-get install -y redis-server \
-    && rm -rf /var/lib/apt/lists/*
+ADD --chmod=644 https://packages.redis.io/keys/deb /etc/apt/keyrings/redis.asc
+
+RUN set -eux; \
+    codename="$(lsb_release -cs)"; \
+    echo "deb [signed-by=/etc/apt/keyrings/redis.asc] https://packages.redis.io/deb ${codename} main" > /etc/apt/sources.list.d/redis.list; \
+    apt-get update --error-on=any; \
+    apt-get install -y redis-server; \
+    rm -rf /var/lib/apt/lists/*
 
 # yq setup
-RUN curl -fsSL https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${TARGETARCH} -o /usr/local/bin/yq \
-    && chmod +x /usr/local/bin/yq
+# The checksums file lists several hash types per asset, so look for the SHA-256
+# of the download on the line of that asset.
+RUN set -eux; \
+    cd /tmp; \
+    yq="yq_linux_${TARGETARCH}"; \
+    yq_url="$(curl -fsSLI ${CURL_RETRY} -o /dev/null -w '%{url_effective}' https://github.com/mikefarah/yq/releases/latest)"; \
+    yq_tag="${yq_url##*/}"; \
+    curl -fsSL ${CURL_RETRY} -O "https://github.com/mikefarah/yq/releases/download/${yq_tag}/${yq}"; \
+    curl -fsSL ${CURL_RETRY} -o yq-checksums "https://github.com/mikefarah/yq/releases/download/${yq_tag}/checksums"; \
+    yq_sum="$(sha256sum "${yq}")"; \
+    grep -E "^${yq} " yq-checksums > yq-checksums.asset; \
+    grep -qwF "${yq_sum%% *}" yq-checksums.asset; \
+    install -m 755 "${yq}" /usr/local/bin/yq; \
+    rm -f "${yq}" yq-checksums yq-checksums.asset
 
 # zstd setup
-RUN apt-get update \
+RUN apt-get update --error-on=any \
     && apt-get install -y --no-install-recommends liblz4-dev \
     && rm -rf /var/lib/apt/lists/* \
     && set -eux; \
-    release_tag=$(curl -fsSL https://api.github.com/repos/facebook/zstd/releases/latest | jq -r '.tag_name'); \
+    release_url="$(curl -fsSLI ${CURL_RETRY} -o /dev/null -w '%{url_effective}' https://github.com/facebook/zstd/releases/latest)"; \
+    release_tag="${release_url##*/}"; \
     release_name="zstd-${release_tag#v}"; \
     download_url="https://github.com/facebook/zstd/releases/download/${release_tag}/${release_name}.tar.gz"; \
     archive="/tmp/${release_name}.tar.gz"; \
     checksum_url="${download_url}.sha256"; \
-    curl -fsSL -o "${archive}" "${download_url}"; \
-    curl -fsSL -o "/tmp/${release_name}.tar.gz.sha256" "${checksum_url}"; \
+    curl -fsSL ${CURL_RETRY} -o "${archive}" "${download_url}"; \
+    curl -fsSL ${CURL_RETRY} -o "/tmp/${release_name}.tar.gz.sha256" "${checksum_url}"; \
     expected=$(grep -Eo '^[a-f0-9]{64}' "/tmp/${release_name}.tar.gz.sha256" | head -n1); \
     if [ -z "$expected" ]; then echo "zstd checksum not found" >&2; exit 1; fi; \
     echo "${expected}  ${archive}" > /tmp/checksum.txt; \
