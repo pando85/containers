@@ -241,7 +241,7 @@ RUN apt-get update --error-on=any \
 # k8s tools setup
 # Kubernetes publishes one apt repository (and signing key) per minor version.
 # renovate: datasource=github-releases depName=kubernetes/kubernetes versioning=loose extractVersion=^(?<version>v\d+\.\d+)\.\d+$
-ARG KUBERNETES_VERSION=v1.37
+ARG KUBERNETES_VERSION=v1.38
 ADD --chmod=644 https://pkgs.k8s.io/core:/stable:/${KUBERNETES_VERSION}/deb/Release.key /etc/apt/keyrings/kubernetes-apt-keyring.asc
 
 RUN set -eux; \
