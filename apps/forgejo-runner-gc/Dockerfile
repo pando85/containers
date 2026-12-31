@@ -5,7 +5,7 @@
 # Verified source build: https://github.com/pando85/runner/actions/runs/41213285659
 FROM ghcr.io/pando85/runner:edge@sha256:9b038cc4617ece507f6097eb78d93af4b09b07ee116567a6e68a42d0f0cad31a AS forgejo-runner
 
-FROM ghcr.io/pando85/ci-runner:rolling@sha256:3dcc11945e0e4063d8898d193a17f05d0bcab05aa7a2c0848c5dc8c35592b889
+FROM ghcr.io/pando85/ci-runner:rolling@sha256:242420ceea620a7412a938fa0df6af921c8e0be8bbaaecf57022ceb1928a5ede
 
 RUN adduser --disabled-password --gecos "" --uid 1001 runner \
     && usermod -aG sudo runner \
