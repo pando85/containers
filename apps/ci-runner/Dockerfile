@@ -181,7 +181,7 @@ RUN curl -fsSL ${CURL_RETRY} https://sh.rustup.rs -o /tmp/rustup-init.sh \
 
 # sccache (upstream prebuilt binary, enabled explicitly by CI jobs)
 # renovate: datasource=github-releases depName=mozilla/sccache versioning=semver extractVersion=^v(?<version>.*)$
-ARG SCCACHE_VERSION=0.22.0
+ARG SCCACHE_VERSION=0.23.0
 RUN set -eux; \
     case "${TARGETARCH}" in \
         amd64) sccache_arch=x86_64 ;; \
